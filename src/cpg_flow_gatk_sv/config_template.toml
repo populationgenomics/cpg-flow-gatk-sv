@@ -41,6 +41,11 @@ seqr_input_bucket = 'gs://cpg-seqr-cardinal-dev-loading'
 # [workflow.<dataset name>]
 # only_families = ['FAM1', 'FAM2']
 
+# seqr identifies samples by participant external ID, so each participant can only have one SG in the export
+# Where a participant has multiple active SGs in the callset, list the one SG ID to keep here, and the others are dropped
+# The export fails if a participant has multiple SGs and none (or more than one) of them are listed
+# seqr_preferred_sgs = ['<SG ID to keep>']
+
 # set to true if we expect to encounter some seqr-incompatible variant types
 sv_transform_permissive = false
 
