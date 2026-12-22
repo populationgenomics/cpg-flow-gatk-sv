@@ -2,7 +2,6 @@
 Common methods for all GATK-SV workflows
 """
 
-import collections
 import functools
 import hashlib
 import itertools
@@ -437,7 +436,8 @@ def get_family_sequencing_groups(dataset: targets.Dataset) -> dict | None:
 def get_participant_id_mapping(dataset: targets.Dataset) -> dict[str, str]:
     """
     Map each active SG ID in the Dataset (or its configured family subset) to the participant external ID
-    seqr identifies samples by participant external ID, so fail if any are absent or shared between SGs
+    seqr identifies samples by participant external ID, so fail if any are absent
+    Participants with multiple SGs keep only their SG in workflow.seqr_preferred_sgs, see select_preferred_sgs
     Matches the mapping used for the SNV/Indel seqr VCFs in cpg-flow-seqr-loader
     """
     family_sg_ids = family_sgs['family_sg_ids'] if (family_sgs := get_family_sequencing_groups(dataset)) else None
@@ -456,10 +456,53 @@ def get_participant_id_mapping(dataset: targets.Dataset) -> dict[str, str]:
         raise ValueError(f'SG IDs in {dataset.name} without a participant external ID: {", ".join(missing)}')
 
     mapping = {sg.id: sg.participant_id for sg in sgs}
-    if duplicates := sorted(pid for pid, count in collections.Counter(mapping.values()).items() if count > 1):
-        raise ValueError(f'Participant external IDs shared by multiple SGs in {dataset.name}: {", ".join(duplicates)}')
+    return select_preferred_sgs(
+        mapping,
+        preferred_sgs=config.config_retrieve(['workflow', 'seqr_preferred_sgs'], default=[]),
+        dataset_name=dataset.name,
+    )
 
-    return mapping
+
+def select_preferred_sgs(mapping: dict[str, str], preferred_sgs: list[str], dataset_name: str) -> dict[str, str]:
+    """
+    Where a participant has multiple SGs, keep only the one listed in workflow.seqr_preferred_sgs and drop the rest
+    Each shared participant needs exactly one preferred SG among its active SGs in the input cohorts, else this fails
+    Returns a new SG ID -> participant ID mapping; the input is not modified
+
+    Args:
+        mapping (dict): {SG ID: participant external ID}, possibly with participants shared by multiple SGs
+        preferred_sgs (list): SG IDs to keep when their participant has multiple SGs, across all datasets
+        dataset_name (str): the dataset name, for logging and errors
+    """
+    sgs_by_participant: dict[str, list[str]] = defaultdict(list)
+    for sg_id, participant_id in mapping.items():
+        sgs_by_participant[participant_id].append(sg_id)
+
+    preferred = set(preferred_sgs)
+    dropped: dict[str, str] = {}
+    unresolved: list[str] = []
+    for participant_id, sg_ids in sorted(sgs_by_participant.items()):
+        if len(sg_ids) == 1:
+            continue
+        chosen = sorted(preferred.intersection(sg_ids))
+        if len(chosen) != 1:
+            reason = 'several are preferred' if chosen else 'none are preferred'
+            unresolved.append(f'{participant_id} ({", ".join(sorted(sg_ids))}: {reason})')
+            continue
+        loguru.logger.info(
+            f'{dataset_name}: participant {participant_id} has SGs {", ".join(sorted(sg_ids))}, keeping preferred SG '
+            f'{chosen[0]}',
+        )
+        dropped.update({sg_id: participant_id for sg_id in sg_ids if sg_id != chosen[0]})
+
+    if unresolved:
+        raise ValueError(
+            f'Participant external IDs shared by multiple active SGs in {dataset_name}: {"; ".join(unresolved)}. '
+            "Add exactly one of each participant's SG IDs to workflow.seqr_preferred_sgs. "
+            'A preferred SG must be active and in the input cohorts.',
+        )
+
+    return {sg_id: participant_id for sg_id, participant_id in mapping.items() if sg_id not in dropped}
 
 
 @cache
